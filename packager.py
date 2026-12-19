@@ -12,19 +12,21 @@ MAX_ZIP_BYTES = 4 * 1024 * 1024
 MAX_SIDE_PX = 750
 
 STYLE_MAP = "\n".join([
-    "p[style-name='Ttulo'] => h1:fresh",
-    "p[style-name='Title'] => h1:fresh",
-    "p[style-name='TtuloResumo'] => h2:fresh",
-    "p[style-name='Ttulo1'] => h2:fresh",
-    "p[style-name='Heading 1'] => h2:fresh",
-    "p[style-name='Ttulo2'] => h3:fresh",
-    "p[style-name='Heading 2'] => h3:fresh",
-    "p[style-name='TtuloSecundri'] => h3:fresh",
+    "p[style-name='Ttulo'] => h1.doc-title:fresh",
+    "p[style-name='Title'] => h1.doc-title:fresh",
+    "p[style-name='TtuloResumo'] => h2.sec-h2:fresh",
+    "p[style-name='Ttulo1'] => h2.sec-h2:fresh",
+    "p[style-name='Heading 1'] => h2.sec-h2:fresh",
+    "p[style-name='Ttulo2'] => h3.sec-h3:fresh",
+    "p[style-name='Heading 2'] => h3.sec-h3:fresh",
+    "p[style-name='TtuloSecundri'] => h3.sec-h3:fresh",
+    "p[style-name='Heading 3'] => h4.sec-h4:fresh",
     "p[style-name='Legenda'] => p.legenda:fresh",
     "b => strong",
 ])
 
-KNOWN_SECTIONS = {
+# Seções principais reconhecidas automaticamente (com ou sem numeração)
+MAIN_SECTION_NAMES = {
     "resumo",
     "abstract",
     "introdução",
@@ -36,15 +38,17 @@ KNOWN_SECTIONS = {
     "metodologia",
     "métodos",
     "metodos",
+    "seção metodológica",
+    "secao metodologica",
     "procedimentos metodológicos",
     "procedimentos metodologicos",
     "resultados",
-    "discussão",
-    "discussao",
+    "análise dos resultados",
+    "analise dos resultados",
     "resultados e discussão",
     "resultados e discussao",
-    "análise e discussão",
-    "analise e discussao",
+    "discussão",
+    "discussao",
     "considerações finais",
     "consideracoes finais",
     "conclusões",
@@ -53,18 +57,15 @@ KNOWN_SECTIONS = {
     "referencias",
     "notas",
     "agradecimentos",
-    "apêndice",
-    "apendice",
-    "anexo",
 }
 
 CAPTION_PREFIX_RE = re.compile(
     r"^(figura|quadro|tabela|gráfico|grafico|foto|imagem|fonte|apêndice|apendice|anexo)\s*\d*",
     re.IGNORECASE,
 )
-NUM_LEVEL_1_RE = re.compile(r"^(\d+|[IVX]+)[.)]\s+\S+")
-NUM_LEVEL_2_RE = re.compile(r"^\d+\.\d+\s+\S+")
-NUM_LEVEL_3_RE = re.compile(r"^\d+\.\d+\.\d+\s+\S+")
+NUM_H4_RE = re.compile(r"^(\d+\.\d+\.\d+)(?:[.)\s-]+|\s+)(.+)$")
+NUM_H3_RE = re.compile(r"^(\d+\.\d+)(?:[.)\s-]+|\s+)(.+)$")
+NUM_H2_RE = re.compile(r"^(\d+|[IVX]+)[.)](?:\s+)(.+)$")
 
 
 def _wrap_in_strong(soup: BeautifulSoup, tag) -> None:
@@ -76,36 +77,59 @@ def _wrap_in_strong(soup: BeautifulSoup, tag) -> None:
     tag.append(strong)
 
 
-def _detect_heading_tag(text: str, has_strong_only: bool) -> str | None:
+def _strip_leading_number_text(tag, prefix_len: int) -> None:
+    """Mantém o texto sem duplicar numeração ao renumerar."""
+    full = tag.get_text()
+    if prefix_len <= 0 or prefix_len >= len(full):
+        return
+    remainder = full[prefix_len:].lstrip(" .)-–")
+    tag.clear()
+    tag.append(remainder)
+
+
+def _normalize_section_key(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip().lower()
+    cleaned = re.sub(r"^(\d+(?:\.\d+)*|[IVX]+)[.)\s-]+", "", cleaned)
+    return cleaned.strip(" :.-")
+
+
+def _detect_section_level(text: str, has_strong_only: bool) -> tuple[str | None, str | None]:
     cleaned = re.sub(r"\s+", " ", text).strip()
-    if not cleaned or len(cleaned) > 120:
-        return None
+    if not cleaned or len(cleaned) > 140:
+        return None, None
     if CAPTION_PREFIX_RE.match(cleaned):
-        return None
+        return None, None
 
-    lower_no_num = re.sub(r"^(\d+(\.\d+)*|[IVX]+)[.)-]?\s*", "", cleaned).lower()
-    if lower_no_num in KNOWN_SECTIONS:
-        return "h2"
+    # 1. Numeração explícita no texto: 1.1.1 / 1.1 / 1.
+    m4 = NUM_H4_RE.match(cleaned)
+    if m4:
+        return "h4", m4.group(1)
 
-    if NUM_LEVEL_3_RE.match(cleaned):
-        return "h4"
-    if NUM_LEVEL_2_RE.match(cleaned):
-        return "h3"
-    if NUM_LEVEL_1_RE.match(cleaned) and not cleaned.endswith("."):
-        return "h2"
+    m3 = NUM_H3_RE.match(cleaned)
+    if m3:
+        return "h3", m3.group(1)
 
-    # Texto curto em CAIXA ALTA sem ponto final (comum em seções escritas como texto corrido)
+    m2 = NUM_H2_RE.match(cleaned)
+    if m2 and not cleaned.endswith("."):
+        return "h2", m2.group(1)
+
+    # 2. Nomes canônicos de seções / subseções
+    key = _normalize_section_key(cleaned)
+    if key in MAIN_SECTION_NAMES:
+        return "h2", None
+
+    # 3. Caixa alta curta sem ponto final
     letters = [c for c in cleaned if c.isalpha()]
-    if letters and not cleaned.endswith(".") and len(cleaned) <= 85:
+    if letters and not cleaned.endswith(".") and len(cleaned) <= 95:
         upper_ratio = sum(1 for c in letters if c.isupper()) / len(letters)
-        if upper_ratio >= 0.85 and len(cleaned.split()) <= 10:
-            return "h2"
+        if upper_ratio >= 0.85 and len(cleaned.split()) <= 12:
+            return "h2", None
 
-    # Parágrafo curto inteiramente em negrito sem ponto final
-    if has_strong_only and not cleaned.endswith((".", ":", ";")) and len(cleaned.split()) <= 12:
-        return "h3"
+    # 4. Parágrafo curto inteiramente em negrito sem ponto final
+    if has_strong_only and not cleaned.endswith((".", ":", ";")) and len(cleaned.split()) <= 14:
+        return "h3", None
 
-    return None
+    return None, None
 
 
 def _normalize_image(img_bytes: bytes, idx: int, out_dir: Path) -> tuple[str, dict]:
@@ -159,6 +183,7 @@ def build_marcalyc_zip(docx_bytes: bytes, title_hint: str = "artigo") -> tuple[b
         "tables_count": 0,
         "sections_count": 0,
         "auto_promoted_sections": 0,
+        "sections_outline": [],
     }
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -188,35 +213,93 @@ def build_marcalyc_zip(docx_bytes: bytes, title_hint: str = "artigo") -> tuple[b
 
         soup = BeautifulSoup(result.value, "html.parser")
 
-        # Promove automaticamente parágrafos que seguem padrões de seção
+        # Promove parágrafos soltos que seguem padrões de seção/subseção
         for p in soup.find_all("p"):
-            if p.find_parent(["table", "blockquote"]):
+            if p.find_parent(["table", "blockquote"]) or "legenda" in (p.get("class") or []):
                 continue
             txt = p.get_text(" ", strip=True)
             if not txt:
                 continue
             strong_text = "".join(s.get_text(" ", strip=True) for s in p.find_all("strong"))
             has_strong_only = bool(strong_text) and len(strong_text) >= 0.85 * len(txt)
-            target_tag = _detect_heading_tag(txt, has_strong_only)
+            target_tag, _ = _detect_section_level(txt, has_strong_only)
             if target_tag:
                 p.name = target_tag
+                p["class"] = [f"sec-{target_tag}"]
                 _wrap_in_strong(soup, p)
                 report["auto_promoted_sections"] += 1
 
-        headings = soup.find_all(["h1", "h2", "h3", "h4"])
+        # Numeração e hierarquia consistente (h2 -> h3 -> h4) para seções numeradas ou de estilo Word
+        h2_num = 0
+        h3_num = 0
+        h4_num = 0
+        headings = soup.find_all(["h2", "h3", "h4"])
         report["sections_count"] = len(headings)
 
-        numbered_headings = 0
         for h in headings:
-            text = h.get_text(" ", strip=True)
-            if re.match(r"^(\d+(\.\d+)*|[IVX]+)[.)-]?\s+", text):
-                numbered_headings += 1
-            _wrap_in_strong(soup, h)
+            raw_text = re.sub(r"\s+", " ", h.get_text(" ", strip=True)).strip()
+            key = _normalize_section_key(raw_text)
+            is_fixed_non_numbered = key in {
+                "resumo",
+                "abstract",
+                "referências",
+                "referencias",
+                "notas",
+                "agradecimentos",
+            }
 
-        if headings and numbered_headings == 0:
-            report["warnings"].append(
-                "As seções foram reconhecidas, mas não há numeração explícita no texto original."
-            )
+            m4 = NUM_H4_RE.match(raw_text)
+            m3 = NUM_H3_RE.match(raw_text)
+            m2 = NUM_H2_RE.match(raw_text)
+
+            if h.name == "h2":
+                if m2 and m2.group(1).isdigit():
+                    h2_num = int(m2.group(1))
+                    h3_num = 0
+                    h4_num = 0
+                    label = raw_text
+                elif is_fixed_non_numbered:
+                    label = raw_text
+                else:
+                    h2_num += 1
+                    h3_num = 0
+                    h4_num = 0
+                    clean_title = re.sub(r"^(\d+|[IVX]+)[.)\s-]+", "", raw_text).strip()
+                    label = f"{h2_num}. {clean_title}"
+                    h.clear()
+                    h.append(label)
+            elif h.name == "h3":
+                if m3:
+                    parts = [int(x) for x in m3.group(1).split(".")]
+                    if len(parts) >= 2:
+                        h2_num, h3_num = parts[0], parts[1]
+                        h4_num = 0
+                    label = raw_text
+                else:
+                    base = h2_num if h2_num > 0 else 1
+                    h3_num += 1
+                    h4_num = 0
+                    clean_title = re.sub(r"^\d+(?:\.\d+)+[.)\s-]+", "", raw_text).strip()
+                    label = f"{base}.{h3_num} {clean_title}"
+                    h.clear()
+                    h.append(label)
+            else:  # h4
+                if m4:
+                    parts = [int(x) for x in m4.group(1).split(".")]
+                    if len(parts) >= 3:
+                        h2_num, h3_num, h4_num = parts[0], parts[1], parts[2]
+                    label = raw_text
+                else:
+                    base2 = h2_num if h2_num > 0 else 1
+                    base3 = h3_num if h3_num > 0 else 1
+                    h4_num += 1
+                    clean_title = re.sub(r"^\d+(?:\.\d+)+[.)\s-]+", "", raw_text).strip()
+                    label = f"{base2}.{base3}.{h4_num} {clean_title}"
+                    h.clear()
+                    h.append(label)
+
+            _wrap_in_strong(soup, h)
+            report["sections_outline"].append({"tag": h.name, "titulo": h.get_text(" ", strip=True)})
 
         report["tables_count"] = len(soup.find_all("table"))
         text_only = soup.get_text(" ")
