@@ -1,0 +1,5 @@
+streamlit
+python-docx
+mammoth
+beautifulsoup4
+Pillow
